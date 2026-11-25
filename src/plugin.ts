@@ -4,8 +4,8 @@
  *
  */
 
-import { readFileSync, existsSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { readFileSync, existsSync, promises } from "node:fs";
+import { dirname, relative, resolve, sep } from "node:path";
 import type { UserConfig } from "vite";
 import MagicString from "magic-string";
 
@@ -23,6 +23,15 @@ import {
   normalizePath,
 } from "./util";
 
+async function findCompiledModule(buildDir: string, fileName: string) {
+  const packages = await promises.readdir(buildDir)
+  for (const pkg of packages) {
+    const filePath = resolve(buildDir, pkg, fileName)
+    if (existsSync(filePath)) return filePath
+  }
+  return null
+}
+
 /**
  * Resolve the identification file/path gleam to mjs.
  *
@@ -31,18 +40,29 @@ import {
  * @param importer Path to importer of source
  * @returns Resolved identification gleam to mjs file.
  */
-export function resolveId(
+export async function resolveId(
   project: GleamProject,
   source: string,
   importer: string | undefined,
-): string | undefined {
+): Promise<string | undefined> {
+   if (!source.startsWith('gleam:')) return undefined;
+
   const { log, dir: { cwd } } = project;
+  const buildDir = resolve(cwd, GLEAM_BUILD)
+
+  const modulePath = source.slice(6)
+  if (modulePath === 'prelude') return resolve(buildDir, 'prelude.mjs')
+  // Search in all package folders
+  const resolved = await findCompiledModule(buildDir, `${modulePath}.mjs`)
+  if (resolved) return resolved
 
   if (!importer) {
     log(`[resolve] skip: importer is empty`);
     log(`:> skip source ${source}`);
     return;
-  } else if (source.startsWith("hex:")) {
+  }
+
+  if (source.startsWith("hex:")) {
     // resolve prefix `import * from "hex:<package>/<module>"`
     return resolveHex(project, source);
   }
@@ -186,19 +206,13 @@ export function exclude(config: UserConfig): UserConfig {
     config.server.watch.ignored = [currentIgnored as any, ...gleamIgnoredPatterns];
   }
 
-  // 2. Ignore Gleam build output in Rollup / Vite build watch mode
-  config.build ||= {};
-  if (config.build.watch) {
-    let origin = config.build.watch.exclude;
-    if (!origin) {
-      origin = [];
-    } else if (typeof origin !== "object" || !Array.isArray(origin)) {
-      origin = [origin as any];
-    }
-    origin.push("**/build/dev/javascript/**");
-    config.build.watch.exclude = origin;
-  }
-
+  config.build ??= {};
+  if (config.build.watch === null) return config;
+  if (config.build.watch === undefined) return config;
+  if (typeof config.build.watch !== 'object') config.build.watch = {};
+  const origin = [config.build.watch.exclude ?? []].flat();
+  origin.push(['build', '**'].join(sep));
+  config.build.watch.exclude = origin;
   return config;
 }
 
@@ -265,3 +279,4 @@ export function normalize(
   log(`:>[normalize] importer: ${importer}`);
   return path;
 }
+

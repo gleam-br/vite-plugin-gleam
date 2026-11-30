@@ -38,12 +38,17 @@ describe("plugin.ts", () => {
     }
   });
 
-  it("should configure server.watch.ignored and build.watch.exclude with exclude()", () => {
+  it(
+    "should return partial config without mutating input in exclude()",
+    () => {
     const config: any = {};
-    exclude(config);
+    const result = exclude(config);
 
-    expect(config.server?.watch?.ignored).toContain("**/build/dev/javascript/**");
-    expect(config.server?.watch?.ignored).toContain("**/build/packages/**");
+    expect(config).toEqual({});
+    expect(result.server?.watch?.ignored).toContain(
+      "**/build/dev/javascript/**",
+    );
+    expect(result.server?.watch?.ignored).toContain("**/build/packages/**");
   });
 
   it("should preserve existing ignored watchers in exclude()", () => {
@@ -54,10 +59,13 @@ describe("plugin.ts", () => {
         },
       },
     };
-    exclude(config);
+    const result = exclude(config);
 
-    expect(config.server.watch.ignored).toContain("**/node_modules/**");
-    expect(config.server.watch.ignored).toContain("**/build/dev/javascript/**");
+    expect(config.server.watch.ignored).toEqual(["**/node_modules/**"]);
+    expect(result.server?.watch?.ignored).toContain("**/node_modules/**");
+    expect(result.server?.watch?.ignored).toContain(
+      "**/build/dev/javascript/**",
+    );
   });
 
   it("should load compiled mjs content for gleam files via load()", () => {

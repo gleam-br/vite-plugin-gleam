@@ -218,29 +218,36 @@ export function transform(
  * @returns Config runtime.
  */
 export function exclude(config: UserConfig): UserConfig {
-  config.server ||= {};
-  config.server.watch ||= {};
+  const gleamIgnored = [
+    "**/build/dev/javascript/**",
+    "**/build/packages/**",
+  ];
+  const currentIgnored = config.server?.watch?.ignored;
+  const ignored = !currentIgnored
+    ? gleamIgnored
+    : Array.isArray(currentIgnored)
+      ? [...currentIgnored, ...gleamIgnored]
+      : [currentIgnored as any, ...gleamIgnored];
 
-  // 1. Ignore Gleam build output in Vite dev server watcher
-  const currentIgnored = config.server.watch.ignored;
-  const gleamIgnoredPatterns = ["**/build/dev/javascript/**", "**/build/packages/**"];
+  const partial: UserConfig = {
+    server: {
+      watch: { ignored },
+    },
+  };
 
-  if (!currentIgnored) {
-    config.server.watch.ignored = gleamIgnoredPatterns;
-  } else if (Array.isArray(currentIgnored)) {
-    config.server.watch.ignored = [...currentIgnored, ...gleamIgnoredPatterns];
-  } else {
-    config.server.watch.ignored = [currentIgnored as any, ...gleamIgnoredPatterns];
+  const buildWatch = config.build?.watch;
+  if (buildWatch !== null && buildWatch !== undefined) {
+    const existing =
+      typeof buildWatch === "object" ? buildWatch.exclude : undefined;
+    const origin = [existing ?? []].flat();
+    partial.build = {
+      watch: {
+        exclude: [...origin, ["build", "**"].join(sep)],
+      },
+    };
   }
 
-  config.build ??= {};
-  if (config.build.watch === null) return config;
-  if (config.build.watch === undefined) return config;
-  if (typeof config.build.watch !== 'object') config.build.watch = {};
-  const origin = [config.build.watch.exclude ?? []].flat();
-  origin.push(['build', '**'].join(sep));
-  config.build.watch.exclude = origin;
-  return config;
+  return partial;
 }
 
 // PRIVATE

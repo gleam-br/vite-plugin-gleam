@@ -4,14 +4,9 @@
  *
  */
 
-import { promisify } from "node:util";
 import { resolve } from "node:path";
-import {
-  existsSync,
-  readFileSync,
-  lstat as lstatCallback,
-  readFile as readFileCallback,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
 import { cwd as processCwd } from "node:process";
 import { parse } from "toml";
 import { execa } from "execa";
@@ -29,10 +24,6 @@ import {
   LogLevel,
   normalizePath,
 } from "./util";
-
-// promisify
-const lstat = promisify(lstatCallback);
-const readFile = promisify(readFileCallback);
 
 /**
  * Gleam project info.
@@ -77,15 +68,21 @@ export interface GleamPlugin {
     time?: boolean;
     level?: LogLevel | "none" | "trace" | "debug" | "info";
   } | LogLevel | "none" | "trace" | "debug" | "info";
+  /** @deprecated Use `log.time` instead. */
   time?: boolean;
   warningsAsErrors?: boolean;
   noPrintProgress?: boolean;
   timeout?: number;
   build?: {
+    /** @deprecated Use `bin` instead. */
     bin?: string;
+    /** @deprecated Use `cwd` instead. */
     config?: string;
+    /** @deprecated Use `noPrintProgress` instead. */
     noPrintProgress?: boolean;
+    /** @deprecated Use `warningsAsErrors` instead. */
     warningsAsErrors?: boolean;
+    /** @deprecated Use `timeout` instead. */
     timeout?: number;
   };
   mock?: {
@@ -117,14 +114,12 @@ const DEFAULT_BUILD_TIMEOUT = 30000;
 
 /** Gleam options default */
 const GLEAM_OPT_EMPTY: {
-  cwd: string;
   bin: string;
   log: { time: boolean; level: LogLevel };
   build: GleamBuild & { timeout: number };
 } = {
   bin: GLEAM_BIN,
   log: { time: false, level: LogLevel.none },
-  cwd: processCwd(),
   build: {
     noPrintProgress: true,
     warningsAsErrors: false,
@@ -435,7 +430,7 @@ export function getPluginOpts(options: any | undefined): {
 } {
   if (!options || typeof options !== "object") {
     return {
-      cwd: GLEAM_OPT_EMPTY.cwd,
+      cwd: processCwd(),
       bin: GLEAM_OPT_EMPTY.bin,
       log: { ...GLEAM_OPT_EMPTY.log },
       build: { ...GLEAM_OPT_EMPTY.build },

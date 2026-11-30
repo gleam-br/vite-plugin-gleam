@@ -191,7 +191,7 @@ export default {
 ```
 
 ### 7. Sistema de Logging (`LogLevel`)
-- `none`: Suprime logs informativos e de debug (mas ainda imprime comandos prefixados com `$ `).
+- `none`: Silêncio total (suprime todos os logs, incluindo comandos `$ `).
 - `info`: Exibe eventos principais (`[buildStart]`, `[hotUpdate]`, `[resolve]`, etc.).
 - `debug`: Inclui mensagens detalhadas prefixadas com `:>` (`[debug]`).
 - `trace`: Inclui também logs de arquivos ignorados (`skip`).
@@ -260,28 +260,12 @@ Abaixo estão os achados de uma auditoria estática e execução da suíte de te
 
 ---
 
-### 🟡 Débitos Técnicos Remanescentes (P2)
+### ✅ Itens P2 Concluídos (Higiene & Manutenibilidade)
 
-1. **Inconsistências nas opções e no logger (`src/project.ts`, `src/util.ts`)**
-   - Opções duplicadas/confusas entre raiz e objetos aninhados (`cwd` vs `build.config`, `bin` vs `build.bin`, `time` vs `log.time`, etc.).
-   - `GLEAM_OPT_EMPTY.cwd` avalia `processCwd()` uma única vez no momento do `import` do módulo; se o `cwd` mudar antes de chamar `plugin()`, o valor fica obsoleto.
-   - `LogLevel.none` não é realmente silencioso: `logger` (`src/util.ts`) sempre imprime mensagens que começam com `"$ "` (como `$ STARTUP OK` e `$ gleam build ...`).
-   - `Ext.dts = ".dts"` (`src/util.ts`) está grafado incorretamente (deveria ser `".d.ts"`) e não é utilizado.
-
-2. **Qualidade de código, tipagem e empacotamento**
-   - `tsconfig.json` mantém `noUnusedLocals: false` e `noUnusedParameters: false`, ocultando símbolos mortos (`CONSTRAINTS` em `src/util.ts`).
-   - `src/plugin.ts` muta o objeto `config` recebido no hook `config()` em vez de retornar um objeto parcial para merge pelo Vite.
-   - `src/project.ts` usa `promisify(lstat)` / `promisify(readFile)` em vez de `node:fs/promises`.
-   - `package.json`: `peerDependencies` declara `"vite": ">=4.0.0 || ^5.0.0 || ^6.0.0"` enquanto `devDependencies` já está em `"vite": "^8.3.0"`; `keywords` e `tsconfig.json` ainda carregam resquícios legados de `bun`/`bunup` (`bunup.config.ts`).
-
----
-
-### 📋 Próximas Melhorias Recomendadas (P2)
-
-#### Prioridade Baixa (P2 — Higiene & Manutenibilidade)
-- [ ] Deprecar opções duplicadas (`build.config` vs `cwd`) e fazer `LogLevel.none` respeitar silêncio total.
-- [ ] Migrar `promisify` em `src/project.ts` para `node:fs/promises` e retornar objeto parcial no hook `config()`.
-- [ ] Ativar `noUnusedLocals` / `noUnusedParameters` no `tsconfig.json`, atualizar `peerDependencies` para Vite 7/8 e limpar referências legadas de `bun`/`bunup`.
+- [x] **Silêncio total em `LogLevel.none` e correção de `Ext.dts` (`src/util.ts`)**: `LogLevel.none` não imprime mais comandos `$ `; `Ext.dts` corrigido para `".d.ts"`; constante morta `CONSTRAINTS` removida.
+- [x] **Opções `@deprecated`, `cwd` dinâmico e `node:fs/promises` (`src/project.ts`)**: `promisify` substituído por `node:fs/promises`, `process.cwd()` avaliado dinamicamente em `getPluginOpts()`, e opções duplicadas (`time`, `build.config`, `build.bin`, etc.) marcadas com `@deprecated` mantendo retrocompatibilidade.
+- [x] **Hook `config()` imutável (`src/plugin.ts`)**: `exclude()` agora retorna um objeto parcial `UserConfig` para merge nativo pelo Vite sem mutar a configuração de entrada.
+- [x] **Tipagem estrita e empacotamento (`tsconfig.json`, `package.json`)**: Ativados `noUnusedLocals` e `noUnusedParameters`, `peerDependencies.vite` expandido para Vite 7 e 8 (`>=4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0`), e removidas referências legadas de `bun`/`bunup`.
 
 ---
 

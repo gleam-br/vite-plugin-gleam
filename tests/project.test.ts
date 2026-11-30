@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { resolve } from "node:path";
 import {
   getPluginOpts,
@@ -7,7 +7,7 @@ import {
   getCompiledMjsPath,
   type GleamProject,
 } from "../src/project";
-import { normalizePath } from "../src/util";
+import { Ext, LogLevel, logger, normalizePath } from "../src/util";
 
 describe("project.ts", () => {
   it("should initialize default options when empty", () => {
@@ -99,5 +99,24 @@ describe("project.ts", () => {
     };
 
     expect(getCompiledMjsPath(fakeProject, "/app/src/main.gleam")).toBeUndefined();
+  });
+
+  it("should keep LogLevel.none completely silent including $ commands", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const silent = logger(LogLevel.none);
+    silent("$ STARTUP OK");
+    silent("info message");
+    silent("error message", true);
+
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+
+  it("should expose valid .d.ts extension in Ext.dts", () => {
+    expect(Ext.dts).toBe(".d.ts");
   });
 });

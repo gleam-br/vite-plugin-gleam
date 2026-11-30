@@ -3,22 +3,27 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ViteDevServer } from "vite";
 import type { GleamProject, GleamPlugin } from "./project";
+import { normalizePath } from "./util";
 
 export function setupMockApi(
   server: ViteDevServer,
   project: GleamProject,
   options: GleamPlugin["mock"]
-): void {
-  if (!options) return;
+): Promise<void> {
+  if (!options) return Promise.resolve();
 
   const dir = options.dir || "./mock";
   const prefix = options.prefix || "/api";
+  const normalizedPrefix = prefix.endsWith("/")
+    ? prefix.slice(0, -1)
+    : prefix;
   const { cwd } = project.dir;
   const mockDir = resolve(cwd, dir);
+  const normalizedMockDir = normalizePath(mockDir);
 
   if (!existsSync(mockDir)) {
     project.log(`[mock] Directory not found: ${mockDir}`, true);
-    return;
+    return Promise.resolve();
   }
 
   project.log(`[mock] Initializing mock server from ${mockDir}`);
@@ -45,26 +50,37 @@ export function setupMockApi(
     }
   };
 
-  // Initial load
-  loadMocks();
+  // Initial load (returned so configureServer can await startup)
+  const initialLoad = loadMocks();
 
-  // Watch mock files for changes
-  server.watcher.add(mockDir);
-  server.watcher.on("change", async (path) => {
-    if (path.startsWith(mockDir)) {
+  // Watch mock files for changes (POSIX-normalized for Windows)
+  const reloadIfMock = async (changedPath: string) => {
+    const norm = normalizePath(changedPath);
+    if (
+      norm === normalizedMockDir ||
+      norm.startsWith(`${normalizedMockDir}/`)
+    ) {
       project.log(`[mock] File changed, reloading mocks...`);
       await loadMocks();
     }
-  });
+  };
+  server.watcher.add(mockDir);
+  server.watcher.on("change", reloadIfMock);
+  server.watcher.on("add", reloadIfMock);
+  server.watcher.on("unlink", reloadIfMock);
 
   server.middlewares.use((req, res, next) => {
     if (!req.url) return next();
 
     let urlPath = req.url.split("?")[0];
 
-    // Intercept with prefix
-    if (urlPath != undefined && urlPath.startsWith(prefix)) {
-      urlPath = urlPath.replace(prefix, "");
+    // Intercept exact prefix or prefix/ subpaths (not /apiv2)
+    if (
+      urlPath !== undefined &&
+      (urlPath === normalizedPrefix ||
+        urlPath.startsWith(`${normalizedPrefix}/`))
+    ) {
+      urlPath = urlPath.slice(normalizedPrefix.length) || "/";
     } else {
       // Not a mock route
       return next();
@@ -80,8 +96,11 @@ export function setupMockApi(
         const [pMethod, pPath] = pattern.split(" ");
         if (pMethod === method && pPath) {
           if (pPath.includes(":") || pPath.includes("*")) {
-            const regexStr = "^" + pPath.replace(/:[^\/]+/g, "([^/]+)").replace(/\*/g, ".*") + "$";
-            if (new RegExp(regexStr).test(urlPath)) {
+            const escaped = pPath
+              .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+              .replace(/:[^/]+/g, "([^/]+)")
+              .replace(/\*/g, ".*");
+            if (new RegExp(`^${escaped}$`).test(urlPath)) {
               matchedKey = pattern;
               break;
             }
@@ -104,9 +123,12 @@ export function setupMockApi(
       return;
     }
 
-    // If we have a prefix match but no route, maybe it's meant to be 404
+    // Prefix matched but no route defined -> 404 JSON
     project.log(`[mock] Not found in mock: ${routeKey}`, true);
+    res.setHeader("Content-Type", "application/json");
     res.statusCode = 404;
     res.end(JSON.stringify({ error: "Mock route not found" }));
   });
+
+  return initialLoad;
 }

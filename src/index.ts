@@ -4,6 +4,7 @@
  *
  */
 
+import { resolve } from "node:path";
 import type {
   Plugin,
   UserConfig,
@@ -11,6 +12,8 @@ import type {
   HmrContext,
   ModuleNode,
 } from "vite";
+
+import { setupMockApi } from "./mock";
 
 import {
   exclude,
@@ -36,8 +39,11 @@ import {
 
 import {
   PLUGIN_NAME,
+  GLEAM_CONFIG,
+  GLEAM_REGEX_CONFIG,
   LogLevel,
   Ext,
+  normalizePath,
 } from "./util";
 
 export type {
@@ -59,6 +65,46 @@ export { LogLevel, Ext };
  */
 export default function plugin(options?: GleamPlugin): Plugin {
   let prj = projectNew(options);
+  let activeBuild: Promise<GleamBuildOut> | null = null;
+  let pendingBuild = false;
+
+  const ensureConfig = async (forceReload = false): Promise<GleamProject> => {
+    if (!prj.cfg || forceReload) {
+      prj = await projectConfig(prj);
+    }
+    return prj;
+  };
+
+  const runBuild = async (silent = false): Promise<GleamBuildOut> => {
+    if (activeBuild) {
+      pendingBuild = true;
+      await activeBuild.catch(() => undefined);
+      if (pendingBuild) {
+        pendingBuild = false;
+        return runBuild(silent);
+      }
+    }
+
+    const buildPromise = projectBuild(prj, silent);
+    activeBuild = buildPromise;
+    try {
+      return await buildPromise;
+    } finally {
+      if (activeBuild === buildPromise) {
+        activeBuild = null;
+      }
+    }
+  };
+
+  const watchLocalDeps = (
+    server: { watcher: { add: (p: string) => void } },
+  ) => {
+    const depPaths = getLocalDependenciesPaths(prj);
+    for (const p of depPaths) {
+      server.watcher.add(p);
+      prj.log(`[watch] watching local dependency: ${p}`);
+    }
+  };
 
   return {
     name: PLUGIN_NAME,
@@ -67,16 +113,17 @@ export default function plugin(options?: GleamPlugin): Plugin {
     },
     async configureServer(server) {
       if (options?.mock) {
-        // Use await to ensure middleware is added BEFORE Vite's internal middlewares
-        const { setupMockApi } = await import("./mock.js");
-        setupMockApi(server, prj, options.mock);
+        await setupMockApi(server, prj, options.mock);
       }
 
-      // Add local gleam package dependencies to Vite watcher
-      const depPaths = getLocalDependenciesPaths(prj);
-      for (const p of depPaths) {
-        server.watcher.add(p);
-        prj.log(`[watch] watching local dependency: ${p}`);
+      // Load gleam.toml before registering local path deps in Vite watcher
+      try {
+        await ensureConfig();
+        watchLocalDeps(server);
+        server.watcher.add(normalizePath(resolve(prj.dir.cwd, GLEAM_CONFIG)));
+      } catch (err: any) {
+        const msg = err?.message || err;
+        prj.log(`[watch] could not load ${GLEAM_CONFIG}: ${msg}`, true);
       }
     },
     resolveId(source: string, importer: string | undefined) {
@@ -90,20 +137,25 @@ export default function plugin(options?: GleamPlugin): Plugin {
     },
     async buildStart() {
       // refresh config gleam.toml
-      prj = await projectConfig(prj);
+      await ensureConfig(true);
 
-      // build function singleton
-      await projectBuild(prj, true);
+      // serialized gleam build
+      await runBuild(true);
 
       prj.log(`[buildStart] ok!`);
     },
     async handleHotUpdate(ctx: HmrContext): Promise<ModuleNode[] | void> {
-      if (!isGleam(ctx.file)) {
+      const isGleamToml = GLEAM_REGEX_CONFIG.test(normalizePath(ctx.file));
+      if (!isGleam(ctx.file) && !isGleamToml) {
         return;
       }
 
       try {
-        await projectBuild(prj);
+        await ensureConfig(isGleamToml);
+        if (isGleamToml) {
+          watchLocalDeps(ctx.server);
+        }
+        await runBuild();
         prj.log(`[hotUpdate] ok!`);
         prj.log(`:>[hotUpdate] file: ${ctx.file}`);
       } catch (err: any) {
@@ -121,6 +173,11 @@ export default function plugin(options?: GleamPlugin): Plugin {
         return [];
       }
 
+      if (isGleamToml) {
+        ctx.server.ws.send({ type: "full-reload" });
+        return [];
+      }
+
       // High performance O(1) module resolution and invalidation
       const affectedModules = new Set<ModuleNode>(ctx.modules);
 
@@ -133,9 +190,18 @@ export default function plugin(options?: GleamPlugin): Plugin {
       const mjsPath = getCompiledMjsPath(prj, ctx.file);
 
       if (mjsPath) {
-        const mjsMods = ctx.server.moduleGraph.getModulesByFile(mjsPath);
-        if (mjsMods) {
+        const mjsMods =
+          typeof ctx.server.moduleGraph.getModulesByFile === "function"
+            ? ctx.server.moduleGraph.getModulesByFile(mjsPath)
+            : undefined;
+        if (mjsMods && mjsMods.size > 0) {
           for (const mjsMod of mjsMods) {
+            ctx.server.moduleGraph.invalidateModule(mjsMod);
+            affectedModules.add(mjsMod);
+          }
+        } else if (typeof ctx.server.moduleGraph.getModuleById === "function") {
+          const mjsMod = ctx.server.moduleGraph.getModuleById(mjsPath);
+          if (mjsMod) {
             ctx.server.moduleGraph.invalidateModule(mjsMod);
             affectedModules.add(mjsMod);
           }

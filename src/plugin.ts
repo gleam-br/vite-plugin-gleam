@@ -23,13 +23,18 @@ import {
   normalizePath,
 } from "./util";
 
-async function findCompiledModule(buildDir: string, fileName: string) {
-  const packages = await promises.readdir(buildDir)
-  for (const pkg of packages) {
-    const filePath = resolve(buildDir, pkg, fileName)
-    if (existsSync(filePath)) return filePath
+async function findCompiledModule(
+  buildDir: string,
+  fileName: string,
+): Promise<string | null> {
+  if (!existsSync(buildDir)) return null;
+  const entries = await promises.readdir(buildDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const filePath = resolve(buildDir, entry.name, fileName);
+    if (existsSync(filePath)) return normalizePath(filePath);
   }
-  return null
+  return null;
 }
 
 /**
@@ -45,21 +50,22 @@ export async function resolveId(
   source: string,
   importer: string | undefined,
 ): Promise<string | undefined> {
-   if (!source.startsWith('gleam:')) return undefined;
-
   const { log, dir: { cwd } } = project;
-  const buildDir = resolve(cwd, GLEAM_BUILD)
 
-  const modulePath = source.slice(6)
-  if (modulePath === 'prelude') return resolve(buildDir, 'prelude.mjs')
-  // Search in all package folders
-  const resolved = await findCompiledModule(buildDir, `${modulePath}.mjs`)
-  if (resolved) return resolved
-
-  if (!importer) {
-    log(`[resolve] skip: importer is empty`);
-    log(`:> skip source ${source}`);
-    return;
+  if (source.startsWith("gleam:")) {
+    const buildDir = resolve(cwd, GLEAM_BUILD);
+    const modulePath = source.slice(6);
+    if (!modulePath) return undefined;
+    if (modulePath === "prelude") {
+      return normalizePath(resolve(buildDir, "prelude.mjs"));
+    }
+    const resolved = await findCompiledModule(buildDir, `${modulePath}.mjs`);
+    if (resolved) {
+      log(`[resolve-gleam] ok! ${source} -> ${resolved}`);
+      return resolved;
+    }
+    log(`[resolve-gleam] not found: ${source}`, true);
+    return undefined;
   }
 
   if (source.startsWith("hex:")) {
@@ -67,20 +73,28 @@ export async function resolveId(
     return resolveHex(project, source);
   }
 
-  // Check if importer is a gleam file or a generated mjs file in build/
+  if (!importer) {
+    log(`[resolve] skip: importer is empty`);
+    log(`:> skip source ${source}`);
+    return undefined;
+  }
+
   const normalizedImporter = normalizePath(importer);
   const normalizedSource = normalizePath(source);
 
-  // relative path
-  const normalized = normalize(project, normalizedImporter, normalizedSource);
+  // Only rewrite relative paths; let Vite resolve bare npm specifiers
+  if (!normalizedSource.startsWith(".")) {
+    return undefined;
+  }
 
+  const normalized = normalize(project, normalizedImporter, normalizedSource);
   if (!normalized) {
-    return;
+    return undefined;
   }
 
   // relative path to gleam build dir, always POSIX normalized
   const baseDir = resolve(cwd, GLEAM_BUILD, dirname(normalized));
-  const id = normalizePath(resolve(baseDir, normalizedSource));
+  const id = normalizePath(resolve(baseDir, replaceId(normalizedSource)));
 
   log(`[resolve] ok!`);
   log(`:>[resolve] normalized: ${normalized}`);
@@ -260,6 +274,17 @@ export function normalize(
     throw new Error(`ERROR | ${error}`);
   }
 
+  // Map .gleam importers (including local path deps) via O(1) lookup
+  if (isGleam(importer)) {
+    const compiled = getCompiledMjsPath(project, importer);
+    if (compiled && compiled.startsWith(`${project.dir.out}/`)) {
+      const depRel = compiled.slice(`${project.dir.out}/`.length);
+      log(`[normalize] ok!`);
+      log(`:>[normalize] ${depRel}`);
+      return depRel;
+    }
+  }
+
   // replace importer .gleam with .mjs and normalize to POSIX
   const replaced = normalizePath(replaceId(importer));
   log(`:>[normalize] replaced ${replaced}`);
@@ -271,6 +296,8 @@ export function normalize(
   if (path.startsWith(`${GLEAM_SRC}/`)) {
     path = path.replace(`${GLEAM_SRC}/`, `${cfg.name}/`);
     log(`:>[normalize] 'src' to '${cfg.name}'`);
+  } else if (path.startsWith(`${GLEAM_BUILD}/`)) {
+    path = path.slice(`${GLEAM_BUILD}/`.length);
   }
 
   log(`[normalize] ok!`);

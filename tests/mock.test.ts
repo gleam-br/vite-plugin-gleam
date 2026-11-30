@@ -157,7 +157,30 @@ describe("mock.ts", () => {
     middleware({ url: "/api/missing", method: "GET" }, res, next);
     
     expect(next).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith(
+      "Content-Type",
+      "application/json",
+    );
     expect(res.statusCode).toBe(404);
-    expect(res.end).toHaveBeenCalledWith(JSON.stringify({ error: "Mock route not found" }));
+    expect(res.end).toHaveBeenCalledWith(
+      JSON.stringify({ error: "Mock route not found" }),
+    );
+  });
+
+  it("should not intercept sibling prefix like /apiv2", async () => {
+    const server: any = {
+      watcher: { add: vi.fn(), on: vi.fn() },
+      middlewares: { use: vi.fn() },
+    };
+
+    await setupMockApi(server, fakeProject, {
+      dir: "./mock",
+      prefix: "/api",
+    });
+
+    const middleware = server.middlewares.use.mock.calls[0][0];
+    const next = vi.fn();
+    middleware({ url: "/apiv2/users", method: "GET" }, {}, next);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });

@@ -7,6 +7,8 @@
 import { promisify } from "node:util";
 import { resolve } from "node:path";
 import {
+  existsSync,
+  readFileSync,
   lstat as lstatCallback,
   readFile as readFileCallback,
 } from "node:fs";
@@ -205,25 +207,75 @@ export async function projectConfig(project: GleamProject): Promise<GleamProject
   return projectWithCfg;
 }
 
-/**
- * Get local path dependencies from gleam.toml
- */
-export function getLocalDependenciesPaths(project: GleamProject): string[] {
+interface LocalDepEntry {
+  name: string;
+  rootDir: string;
+  srcDir: string;
+}
+
+function isInsideDir(filePath: string, dirPath: string): boolean {
+  const normFile = normalizePath(filePath);
+  const normDir = normalizePath(dirPath).replace(/\/+$/, "");
+  const isWin = process.platform === "win32";
+  const a = isWin ? normFile.toLowerCase() : normFile;
+  const b = isWin ? normDir.toLowerCase() : normDir;
+  return a === b || a.startsWith(`${b}/`);
+}
+
+function collectLocalDependencies(project: GleamProject): LocalDepEntry[] {
   const { cfg, dir: { cwd } } = project;
   if (!cfg) return [];
 
-  const paths: string[] = [];
-  const deps = { ...cfg.dependencies, ...cfg["dev-dependencies"] };
+  const entries: LocalDepEntry[] = [];
+  const visited = new Set<string>([normalizePath(resolve(cwd))]);
 
-  for (const [name, val] of Object.entries(deps)) {
-    if (val && typeof val === "object" && "path" in val) {
-      const depPath = resolve(cwd, val.path);
-      // add src folder to watch
-      paths.push(resolve(depPath, "src"));
+  const walk = (baseDir: string, currentCfg: GleamConfig) => {
+    const deps = {
+      ...currentCfg.dependencies,
+      ...currentCfg["dev-dependencies"],
+    };
+
+    for (const [depKey, val] of Object.entries(deps)) {
+      if (!val || typeof val !== "object" || !("path" in val)) continue;
+      if (typeof val.path !== "string") continue;
+
+      const depRoot = normalizePath(resolve(baseDir, val.path));
+      if (visited.has(depRoot)) continue;
+      visited.add(depRoot);
+
+      let pkgName = depKey;
+      let nestedCfg: GleamConfig | undefined;
+      const depToml = resolve(depRoot, GLEAM_CONFIG);
+      if (existsSync(depToml)) {
+        try {
+          nestedCfg = parse(readFileSync(depToml, "utf8")) as GleamConfig;
+          if (nestedCfg?.name) pkgName = nestedCfg.name;
+        } catch {
+          // Ignore malformed nested gleam.toml; fallback to parent depKey
+        }
+      }
+
+      entries.push({
+        name: pkgName,
+        rootDir: depRoot,
+        srcDir: normalizePath(resolve(depRoot, GLEAM_SRC)),
+      });
+
+      if (nestedCfg) {
+        walk(depRoot, nestedCfg);
+      }
     }
-  }
+  };
 
-  return paths;
+  walk(cwd, cfg);
+  return entries;
+}
+
+/**
+ * Get local path dependencies from gleam.toml (including transitive path deps).
+ */
+export function getLocalDependenciesPaths(project: GleamProject): string[] {
+  return collectLocalDependencies(project).map((dep) => dep.srcDir);
 }
 
 /**
@@ -294,27 +346,24 @@ export function getCompiledMjsPath(project: GleamProject, gleamFile: string): st
   let pkgName = cfg.name;
   let rel: string;
 
-  if (normalized.startsWith(normalizedSrc)) {
+  if (isInsideDir(normalized, normalizedSrc)) {
     rel = normalized.slice(normalizedSrc.length).replace(/^\/+/, "");
   } else {
-    const deps = { ...cfg.dependencies, ...cfg["dev-dependencies"] };
+    const localDeps = collectLocalDependencies(project);
     let foundDep = false;
-    
-    for (const [name, val] of Object.entries(deps)) {
-      if (val && typeof val === "object" && "path" in val) {
-        const depSrc = normalizePath(resolve(cwd, val.path, "src"));
-        if (normalized.startsWith(depSrc)) {
-          pkgName = name;
-          rel = normalized.slice(depSrc.length).replace(/^\/+/, "");
-          foundDep = true;
-          break;
-        }
+
+    for (const dep of localDeps) {
+      if (isInsideDir(normalized, dep.srcDir)) {
+        pkgName = dep.name;
+        rel = normalized.slice(dep.srcDir.length).replace(/^\/+/, "");
+        foundDep = true;
+        break;
       }
     }
 
     if (!foundDep) {
       const normalizedCwd = normalizePath(cwd);
-      const fromCwd = normalized.startsWith(normalizedCwd)
+      const fromCwd = isInsideDir(normalized, normalizedCwd)
         ? normalized.slice(normalizedCwd.length).replace(/^\/+/, "")
         : normalized;
 

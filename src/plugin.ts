@@ -162,13 +162,15 @@ export function transform(
   }
 
   const { log, dir: { cwd } } = project;
-  const normalized = normalize(project, normalizePath(projectFile));
-
-  if (!normalized) {
-    return;
+  const normalizedId = normalizePath(projectFile);
+  let path = getCompiledMjsPath(project, normalizedId);
+  if (!path) {
+    const normalized = normalize(project, normalizedId);
+    if (!normalized) {
+      return;
+    }
+    path = normalizePath(resolve(cwd, GLEAM_BUILD, normalized));
   }
-
-  const path = normalizePath(resolve(cwd, GLEAM_BUILD, normalized));
   log(`:>[transform] path 'gleam' to 'mjs' ok!`);
   log(`:>[transform] reading...`);
   log(`:> path: ${path}`);
@@ -181,10 +183,21 @@ export function transform(
   const file = readFileSync(path, { encoding: "utf8" });
   log(`:>[transform] reading ok!`);
 
+  if (projectFileCode === file) {
+    return {
+      code: file,
+      map: null,
+    };
+  }
+
   log(`:>[transform] sourcemap...`);
-  const map = new MagicString(projectFileCode)
-    .overwrite(0, Math.max(0, projectFileCode.length - 1), file)
-    .generateMap({ source: projectFile, includeContent: true });
+  const ms = new MagicString(projectFileCode);
+  if (projectFileCode.length > 0) {
+    ms.overwrite(0, projectFileCode.length, file);
+  } else {
+    ms.append(file);
+  }
+  const map = ms.generateMap({ source: projectFile, includeContent: true });
   log(`:>[transform] sourcemap ok!`);
 
   log(`[transform] ok!`);

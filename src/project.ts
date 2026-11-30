@@ -80,15 +80,18 @@ export interface GleamPlugin {
   time?: boolean;
   warningsAsErrors?: boolean;
   noPrintProgress?: boolean;
+  timeout?: number;
   build?: {
     bin?: string;
     config?: string;
     noPrintProgress?: boolean;
     warningsAsErrors?: boolean;
+    timeout?: number;
   };
   mock?: {
     dir?: string;
     prefix?: string;
+    delay?: number;
   };
 }
 
@@ -98,6 +101,7 @@ export interface GleamPlugin {
 export interface GleamBuild {
   noPrintProgress: boolean;
   warningsAsErrors: boolean;
+  timeout?: number;
 }
 
 /**
@@ -109,12 +113,14 @@ export interface GleamBuildOut {
   durationMs?: number;
 }
 
+const DEFAULT_BUILD_TIMEOUT = 30000;
+
 /** Gleam options default */
 const GLEAM_OPT_EMPTY: {
   cwd: string;
   bin: string;
   log: { time: boolean; level: LogLevel };
-  build: GleamBuild;
+  build: GleamBuild & { timeout: number };
 } = {
   bin: GLEAM_BIN,
   log: { time: false, level: LogLevel.none },
@@ -122,6 +128,7 @@ const GLEAM_OPT_EMPTY: {
   build: {
     noPrintProgress: true,
     warningsAsErrors: false,
+    timeout: DEFAULT_BUILD_TIMEOUT,
   },
 };
 
@@ -136,7 +143,7 @@ export function projectNew(options?: GleamPlugin): GleamProject {
   const cwd = normalizePath(opts.cwd);
   const bin = opts.bin;
   const { level, time } = opts.log;
-  const { noPrintProgress, warningsAsErrors } = opts.build;
+  const { noPrintProgress, warningsAsErrors, timeout } = opts.build;
 
   // Gleam expects a project to have `src/` directory at project root.
   const src = normalizePath(resolve(cwd, GLEAM_SRC));
@@ -164,6 +171,7 @@ export function projectNew(options?: GleamPlugin): GleamProject {
     build: {
       noPrintProgress,
       warningsAsErrors,
+      timeout,
     },
   };
 }
@@ -290,7 +298,7 @@ export async function projectBuild(project: GleamProject, silent = false): Promi
     bin,
     log,
     dir: { cwd },
-    build: { noPrintProgress, warningsAsErrors },
+    build: { noPrintProgress, warningsAsErrors, timeout },
   } = project;
 
   const args = ["build", "--target", "javascript"];
@@ -304,10 +312,21 @@ export async function projectBuild(project: GleamProject, silent = false): Promi
   }
 
   const cmd = `${bin} ${args.join(" ")}`;
+  const buildTimeout =
+    typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 0
+      ? timeout
+      : DEFAULT_BUILD_TIMEOUT;
+  const execOpts: { cwd: string; encoding: "utf8"; timeout?: number } = {
+    cwd,
+    encoding: "utf8",
+  };
+  if (buildTimeout > 0) {
+    execOpts.timeout = buildTimeout;
+  }
 
   try {
     log(`$ ${cmd}`);
-    const res = await execa(bin, args, { cwd, encoding: "utf8", timeout: 30000 });
+    const res = await execa(bin, args, execOpts);
     const out = `${res.stdout || ""}${res.stderr || ""}`;
 
     if (out) {
@@ -408,7 +427,11 @@ export function getPluginOpts(options: any | undefined): {
   cwd: string;
   bin: string;
   log: { level: string; time: boolean };
-  build: { noPrintProgress: boolean; warningsAsErrors: boolean };
+  build: {
+    noPrintProgress: boolean;
+    warningsAsErrors: boolean;
+    timeout: number;
+  };
 } {
   if (!options || typeof options !== "object") {
     return {
@@ -446,6 +469,15 @@ export function getPluginOpts(options: any | undefined): {
     options.noPrintProgress === false || options.build?.noPrintProgress === false
   );
 
+  const rawTimeout =
+    options.timeout !== undefined ? options.timeout : options.build?.timeout;
+  const timeout =
+    typeof rawTimeout === "number" &&
+    Number.isFinite(rawTimeout) &&
+    rawTimeout >= 0
+      ? rawTimeout
+      : DEFAULT_BUILD_TIMEOUT;
+
   return {
     cwd,
     bin,
@@ -456,6 +488,7 @@ export function getPluginOpts(options: any | undefined): {
     build: {
       noPrintProgress,
       warningsAsErrors,
+      timeout,
     },
   };
 }

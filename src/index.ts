@@ -19,7 +19,6 @@ import {
   exclude,
   resolveId,
   load,
-  transform,
 } from "./plugin";
 
 import {
@@ -131,9 +130,6 @@ export default function plugin(options?: GleamPlugin): Plugin {
     },
     load(id: string) {
       return load(prj, id);
-    },
-    transform(code: string, id: string) {
-      return transform(prj, id, code);
     },
     async buildStart() {
       // refresh config gleam.toml

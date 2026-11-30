@@ -5,15 +5,41 @@ import type { ViteDevServer } from "vite";
 import type { GleamProject, GleamPlugin } from "./project";
 import { normalizePath } from "./util";
 
+const DEFAULT_MOCK_DELAY = 300;
+
+async function loadMockModule(
+  server: ViteDevServer,
+  filePath: string,
+): Promise<any> {
+  const normPath = normalizePath(filePath);
+  if (typeof server.ssrLoadModule === "function") {
+    const mods = server.moduleGraph?.getModulesByFile?.(normPath);
+    if (mods) {
+      for (const m of mods) {
+        server.moduleGraph.invalidateModule(m);
+      }
+    }
+    return server.ssrLoadModule(normPath);
+  }
+  const fileUrl = pathToFileURL(filePath).href;
+  return import(`${fileUrl}?t=${Date.now()}`);
+}
+
 export function setupMockApi(
   server: ViteDevServer,
   project: GleamProject,
-  options: GleamPlugin["mock"]
+  options: GleamPlugin["mock"],
 ): Promise<void> {
   if (!options) return Promise.resolve();
 
   const dir = options.dir || "./mock";
   const prefix = options.prefix || "/api";
+  const delay =
+    typeof options.delay === "number" &&
+    Number.isFinite(options.delay) &&
+    options.delay >= 0
+      ? options.delay
+      : DEFAULT_MOCK_DELAY;
   const normalizedPrefix = prefix.endsWith("/")
     ? prefix.slice(0, -1)
     : prefix;
@@ -38,10 +64,7 @@ export function setupMockApi(
     for (const file of files) {
       const filePath = join(mockDir, file);
       try {
-        // Bust cache to allow hot reloading of mock files
-        const fileUrl = pathToFileURL(filePath).href;
-        const moduleUrl = `${fileUrl}?t=${Date.now()}`;
-        const mod = await import(moduleUrl);
+        const mod = await loadMockModule(server, filePath);
         const data = mod.default || mod;
         Object.assign(mockData, data);
       } catch (err: any) {
@@ -117,9 +140,15 @@ export function setupMockApi(
         return mockData[matchedKey](req, res);
       }
 
+      const payload = JSON.stringify(mockData[matchedKey]);
+      if (delay === 0) {
+        res.end(payload);
+        return;
+      }
+
       setTimeout(() => {
-        res.end(JSON.stringify(mockData[matchedKey]));
-      }, 300);
+        res.end(payload);
+      }, delay);
       return;
     }
 

@@ -91,4 +91,29 @@ describe("plugin.ts", () => {
     expect(result?.code).toBe('export function main() { return "hello"; }');
     expect(result?.map).toBeDefined();
   });
+
+  it("should skip MagicString when transform() receives compiled code", () => {
+    const gleamFile = `${tmpDir}/src/app.gleam`;
+    const mjsFile = `${tmpDir}/build/dev/javascript/sample_pkg/app.mjs`;
+    const compiled = 'export function main() { return "hello"; }';
+
+    writeFileSync(gleamFile, 'pub fn main() { "hello" }');
+    writeFileSync(mjsFile, compiled);
+
+    const result = transform(fakeProject, gleamFile, compiled);
+    expect(result).toEqual({ code: compiled, map: null });
+  });
+
+  it("should handle empty input in transform() without off-by-one", () => {
+    const gleamFile = `${tmpDir}/src/empty.gleam`;
+    const mjsFile = `${tmpDir}/build/dev/javascript/sample_pkg/empty.mjs`;
+    const compiled = "export const ok = true;";
+
+    writeFileSync(gleamFile, "");
+    writeFileSync(mjsFile, compiled);
+
+    const result = transform(fakeProject, gleamFile, "");
+    expect(result?.code).toBe(compiled);
+    expect(result?.map).toBeDefined();
+  });
 });

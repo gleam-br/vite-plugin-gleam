@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "tsup src/index.ts --watch",
     "build": "tsup && tsc --emitDeclarationOnly --noEmit false --outDir dist",
-    "type-check": "tsc --noEmit",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "prepublishOnly": "npm run build"

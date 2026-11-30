@@ -17,6 +17,7 @@ describe("project.ts", () => {
     expect(opts.log.time).toBe(false);
     expect(opts.build.noPrintProgress).toBe(true);
     expect(opts.build.warningsAsErrors).toBe(false);
+    expect(opts.build.timeout).toBe(30000);
   });
 
   it("should respect custom options", () => {
@@ -26,6 +27,7 @@ describe("project.ts", () => {
       log: { level: "info", time: true },
       warningsAsErrors: true,
       noPrintProgress: false,
+      timeout: 60000,
     });
     expect(opts.bin).toBe("/custom/gleam");
     expect(opts.cwd).toBe("/custom/cwd");
@@ -33,6 +35,15 @@ describe("project.ts", () => {
     expect(opts.log.time).toBe(true);
     expect(opts.build.warningsAsErrors).toBe(true);
     expect(opts.build.noPrintProgress).toBe(false);
+    expect(opts.build.timeout).toBe(60000);
+  });
+
+  it("should support nested build.timeout and timeout: 0", () => {
+    expect(getPluginOpts({ build: { timeout: 90000 } }).build.timeout).toBe(
+      90000,
+    );
+    expect(getPluginOpts({ timeout: 0 }).build.timeout).toBe(0);
+    expect(getPluginOpts({ timeout: -10 }).build.timeout).toBe(30000);
   });
 
   it("should identify gleam files with isGleam", () => {

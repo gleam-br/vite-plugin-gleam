@@ -52,10 +52,12 @@ const gleamOptions: GleamPlugin = {
   build: {
     warningsAsErrors: true, // Passa --warnings-as-errors ao gleam build
     noPrintProgress: false, // Exibe progresso do compilador Gleam
+    timeout: 60000, // Timeout em ms para o gleam build (0 = sem limite)
   },
   mock: {
     dir: "./mock", // Diretório com arquivos de mock (.js, .mjs, .ts)
     prefix: "/api", // Prefixo de URL interceptado no dev server
+    delay: 150, // Latência simulada em ms para respostas estáticas (padrão: 300)
   },
 };
 
@@ -96,13 +98,16 @@ Todas as opções são opcionais. Algumas opções aceitam tanto formato plano (
 | `time` | `boolean` | `false` | Atalho plano equivalente a `log.time`. |
 | `warningsAsErrors` | `boolean` | `false` | Quando `true`, passa `--warnings-as-errors` ao `gleam build`. Também aceito via `build.warningsAsErrors`. |
 | `noPrintProgress` | `boolean` | `true` | Quando `true`, passa `--no-print-progress` ao `gleam build`. Defina como `false` para exibir o progresso. Também aceito via `build.noPrintProgress`. |
+| `timeout` | `number` | `30000` | Timeout em milissegundos para `gleam build` (`0` desabilita o limite). Também aceito via `build.timeout`. |
 | `build.bin` | `string` | `"gleam"` | Fallback para `bin`. |
 | `build.config` | `string` | `process.cwd()` | Fallback para `cwd` (apesar do nome, recebe o diretório raiz, não o caminho do arquivo `gleam.toml`). |
 | `build.warningsAsErrors` | `boolean` | `false` | Mesmo efeito de `warningsAsErrors`. |
 | `build.noPrintProgress` | `boolean` | `true` | Mesmo efeito de `noPrintProgress`. |
-| `mock` | `{ dir?: string; prefix?: string }` | `undefined` (desativado) | Ativa o middleware de Mock API no servidor de desenvolvimento do Vite. |
+| `build.timeout` | `number` | `30000` | Mesmo efeito de `timeout`. |
+| `mock` | `{ dir?: string; prefix?: string; delay?: number }` | `undefined` (desativado) | Ativa o middleware de Mock API no servidor de desenvolvimento do Vite. |
 | `mock.dir` | `string` | `"./mock"` | Diretório relativo ao `cwd` contendo os arquivos de definição de rotas mock. |
 | `mock.prefix` | `string` | `"/api"` | Prefixo de URL que será interceptado pelo servidor de mock. |
+| `mock.delay` | `number` | `300` | Latência simulada em milissegundos para respostas estáticas JSON (`0` responde imediatamente). |
 
 ---
 
@@ -138,9 +143,8 @@ flowchart TD
   - `hex:<pacote>/<modulo>` resolve diretamente para `build/dev/javascript/<pacote>/<modulo>.mjs` (convertendo `.gleam` para `.mjs` automaticamente).
   - Imports relativos (`./...`, `../...`) a partir de arquivos `.gleam` (inclusive em dependências locais `path = "..."`) ou artefatos em `build/dev/javascript` são mapeados para seus `.mjs` compilados, sem interceptar pacotes npm bare (ex.: `"react"`).
 
-### 3. Carregamento e Transformação (`load` & `transform`)
-- **`load(id)`**: Para qualquer módulo `.gleam`, calcula o caminho do `.mjs` compilado em tempo **O(1)** via `getCompiledMjsPath` (sem varredura de disco), suportando tanto arquivos em `src/` quanto dependências locais configuradas com `{ path = "..." }` no `gleam.toml`. Retorna `{ code, map: null }`.
-- **`transform(code, id)`**: Atua como fallback para arquivos `.gleam`, lendo o `.mjs` compilado e gerando um source map via `magic-string`.
+### 3. Carregamento (`load`)
+- **`load(id)`**: Para qualquer módulo `.gleam`, calcula o caminho do `.mjs` compilado em tempo **O(1)** via `getCompiledMjsPath` (sem varredura de disco), suportando tanto arquivos em `src/` quanto dependências locais configuradas com `{ path = "..." }` no `gleam.toml`. Retorna `{ code, map: null }`, eliminando leituras duplas no hook `transform`.
 - **Compatibilidade Cross-Platform**: `normalizePath` converte barras invertidas do Windows (`\`) para POSIX (`/`) para consistência com Vite/Rollup/Rolldown.
 
 ### 4. Hot Module Replacement (HMR) e Error Overlay (`handleHotUpdate`)
@@ -156,10 +160,10 @@ flowchart TD
 ### 6. Servidor de Mock API Embutido (`options.mock`)
 Quando `options.mock` é fornecido, o plugin registra um middleware no `ViteDevServer` antes dos middlewares internos do Vite:
 
-- Carrega todos os arquivos `.js`, `.mjs` e `.ts` no diretório `mock.dir`.
+- Carrega todos os arquivos `.js`, `.mjs` e `.ts` no diretório `mock.dir` via `server.ssrLoadModule` (com suporte nativo a TypeScript e invalidação no `server.moduleGraph`, evitando vazamento de cache ESM).
 - Intercepta requisições cujo caminho comece com `mock.prefix` (ex.: `/api/users` é mapeado para `GET /users`).
 - Suporta **rotas exatas** (`"GET /users"`), **parâmetros dinâmicos** (`"GET /users/:id"`) e **wildcards** (`"GET /files/*"`).
-- Suporta **respostas estáticas** (serializadas como JSON com latência simulada de 300ms) ou **handlers dinâmicos** `(req, res) => void`.
+- Suporta **respostas estáticas** (serializadas como JSON com latência configurável via `mock.delay`, padrão `300ms`) ou **handlers dinâmicos** `(req, res) => void`.
 - Recarrega os arquivos de mock automaticamente quando modificados (`server.watcher.on("change")`).
 - Retorna `404` com `{ "error": "Mock route not found" }` quando a rota começa com o prefixo mas não corresponde a nenhum mock definido.
 
@@ -247,36 +251,32 @@ Abaixo estão os achados de uma auditoria estática e execução da suíte de te
 
 ---
 
-### 🟡 Débitos Técnicos Remanescentes
+### ✅ Itens P1 Concluídos (Robustez & DX)
 
-1. **Leitura dupla de disco e bug off-by-one no `MagicString` em `transform` (`src/plugin.ts:98-184`)**
-   - `load()` já lê e entrega o `.mjs` compilado para arquivos `.gleam`; em seguida, `transform()` lê novamente o mesmo `.mjs` de forma síncrona (`readFileSync`).
-   - `new MagicString(projectFileCode).overwrite(0, Math.max(0, projectFileCode.length - 1), file)` tem um erro de *off-by-one* e gera um source map artificial sem mapeamento real linha a linha com o código Gleam.
+- [x] **`timeout` e `mock.delay` configuráveis (`src/project.ts`, `src/mock.ts`)**: `options.timeout` / `options.build.timeout` (padrão `30000ms`, `0` sem limite) e `options.mock.delay` (padrão `300ms`, `0` imediato).
+- [x] **Mock API via `server.ssrLoadModule` (`src/mock.ts`)**: Carregamento de mocks `.js`/`.mjs`/`.ts` usando o pipeline SSR do Vite com invalidação de `moduleGraph` (sem vazamento de cache ESM; fallback automático quando `ssrLoadModule` não está presente).
+- [x] **Eliminação de leitura dupla em `transform()` (`src/index.ts`, `src/plugin.ts`)**: Removido o hook `transform` redundante do plugin (pipeline unificado em `load()`), e corrigido o *off-by-one* do `MagicString` na função utilitária `transform()`.
+- [x] **Type-checking nos testes (`tsconfig.test.json`, `package.json`)**: `npm run type-check` agora valida tanto `src/` quanto `tests/` (**36/36 testes passando**).
 
-2. **Inconsistências nas opções e no logger (`src/project.ts:71-124, 358-412`, `src/util.ts:41, 69-92`)**
+---
+
+### 🟡 Débitos Técnicos Remanescentes (P2)
+
+1. **Inconsistências nas opções e no logger (`src/project.ts`, `src/util.ts`)**
    - Opções duplicadas/confusas entre raiz e objetos aninhados (`cwd` vs `build.config`, `bin` vs `build.bin`, `time` vs `log.time`, etc.).
    - `GLEAM_OPT_EMPTY.cwd` avalia `processCwd()` uma única vez no momento do `import` do módulo; se o `cwd` mudar antes de chamar `plugin()`, o valor fica obsoleto.
-   - `LogLevel.none` não é realmente silencioso: `logger` (`src/util.ts:78`) sempre imprime mensagens que começam com `"$ "` (como `$ STARTUP OK` e `$ gleam build ...`).
-   - `Ext.dts = ".dts"` (`src/util.ts:41`) está grafado incorretamente (deveria ser `".d.ts"`) e não é utilizado.
-   - `build/dev/javascript` e timeout de `30000ms` (`src/project.ts:258`) são fixos (hardcoded), podendo causar falha em primeiro build com download de pacotes Hex.
+   - `LogLevel.none` não é realmente silencioso: `logger` (`src/util.ts`) sempre imprime mensagens que começam com `"$ "` (como `$ STARTUP OK` e `$ gleam build ...`).
+   - `Ext.dts = ".dts"` (`src/util.ts`) está grafado incorretamente (deveria ser `".d.ts"`) e não é utilizado.
 
-3. **Qualidade de código, tipagem e empacotamento**
-   - `tests/` está fora do `include` de `tsconfig.json` (`"include": ["src/**/*"]`).
+2. **Qualidade de código, tipagem e empacotamento**
    - `tsconfig.json` mantém `noUnusedLocals: false` e `noUnusedParameters: false`, ocultando símbolos mortos (`CONSTRAINTS` em `src/util.ts`).
-   - `src/plugin.ts:193` muta o objeto `config` recebido no hook `config()` em vez de retornar um objeto parcial para merge pelo Vite.
-   - `src/project.ts:32-33` usa `promisify(lstat)` / `promisify(readFile)` em vez de `node:fs/promises`.
-   - `src/mock.ts:38` usa `import(moduleUrl)` nativo (em vez de `server.ssrLoadModule`), limitando arquivos `.ts` e acumulando entradas no cache ESM do Node a cada reload (`?t=${Date.now()}`).
+   - `src/plugin.ts` muta o objeto `config` recebido no hook `config()` em vez de retornar um objeto parcial para merge pelo Vite.
+   - `src/project.ts` usa `promisify(lstat)` / `promisify(readFile)` em vez de `node:fs/promises`.
    - `package.json`: `peerDependencies` declara `"vite": ">=4.0.0 || ^5.0.0 || ^6.0.0"` enquanto `devDependencies` já está em `"vite": "^8.3.0"`; `keywords` e `tsconfig.json` ainda carregam resquícios legados de `bun`/`bunup` (`bunup.config.ts`).
 
 ---
 
-### 📋 Próximas Melhorias Recomendadas (P1 / P2)
-
-#### Prioridade Média (P1 — Robustez & DX)
-- [ ] Tornar configuráveis o `timeout` do `gleam build` e o `delay` do servidor de mock (`mock.delay`).
-- [ ] Substituir `import(moduleUrl)` por `server.ssrLoadModule` em `src/mock.ts` para suportar `.ts` nativamente e evitar vazamento de cache ESM.
-- [ ] Remover a leitura redundante de disco em `transform()` (ou unificar o pipeline apenas em `load()`).
-- [ ] Incluir `tests/` na verificação de tipos (`tsconfig.test.json`).
+### 📋 Próximas Melhorias Recomendadas (P2)
 
 #### Prioridade Baixa (P2 — Higiene & Manutenibilidade)
 - [ ] Deprecar opções duplicadas (`build.config` vs `cwd`) e fazer `LogLevel.none` respeitar silêncio total.

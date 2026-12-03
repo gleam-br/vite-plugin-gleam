@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-03
+
+### Added
+- Tsdown e removido del: tsup by @salespaulo
+
+### Changed
+- Merge pull request #11 from gleam-br/vrn/0.2.4 by @salespaulo in [#11](https://github.com/gleam-br/vite-plugin-gleam/pull/11)
+- Package-lock by @salespaulo
+- Melhorias de Higiene e Manutenibilidade P2 Realizadas by @salespaulo
+- Melhorias DX e Robustez P1 Realizadas by @salespaulo
+- Itens P0 do README.md corrigidos by @salespaulo
+- Finalize submodule [full-track-roadmap-v3] by @salespaulo
+- [SDLC-0016] Suporte a correspondencia de parametros em rotas mock (:id e *) by @salespaulo
+- Ajusts by @salespaulo
+- Update changelog by @github-actions[bot]
+
+### Fixed
+- Hot-reloading correto agora by @salespaulo
+
 ## [0.2.3] - 2026-10-02
 
 ### Changed
@@ -173,6 +192,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## New Contributors
 * @salespaulo made their first contribution
+[0.2.4]: https://github.com/gleam-br/vite-plugin-gleam/compare/v0.2.3..v0.2.4
 [0.2.3]: https://github.com/gleam-br/vite-plugin-gleam/compare/v0.2.2..v0.2.3
 [0.2.2]: https://github.com/gleam-br/vite-plugin-gleam/compare/v0.2.1..v0.2.2
 [0.2.1]: https://github.com/gleam-br/vite-plugin-gleam/compare/v0.2.0..v0.2.1

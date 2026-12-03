@@ -157,7 +157,102 @@ describe("mock.ts", () => {
     middleware({ url: "/api/missing", method: "GET" }, res, next);
     
     expect(next).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith(
+      "Content-Type",
+      "application/json",
+    );
     expect(res.statusCode).toBe(404);
-    expect(res.end).toHaveBeenCalledWith(JSON.stringify({ error: "Mock route not found" }));
+    expect(res.end).toHaveBeenCalledWith(
+      JSON.stringify({ error: "Mock route not found" }),
+    );
+  });
+
+  it("should not intercept sibling prefix like /apiv2", async () => {
+    const server: any = {
+      watcher: { add: vi.fn(), on: vi.fn() },
+      middlewares: { use: vi.fn() },
+    };
+
+    await setupMockApi(server, fakeProject, {
+      dir: "./mock",
+      prefix: "/api",
+    });
+
+    const middleware = server.middlewares.use.mock.calls[0][0];
+    const next = vi.fn();
+    middleware({ url: "/apiv2/users", method: "GET" }, {}, next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("should respond immediately when mock.delay is 0", async () => {
+    const server: any = {
+      watcher: { add: vi.fn(), on: vi.fn() },
+      middlewares: { use: vi.fn() },
+    };
+
+    await setupMockApi(server, fakeProject, {
+      dir: "./mock",
+      prefix: "/api",
+      delay: 0,
+    });
+
+    const middleware = server.middlewares.use.mock.calls[0][0];
+    let body = "";
+    const res: any = {
+      setHeader: vi.fn(),
+      end: (data: string) => {
+        body = data;
+      },
+    };
+    middleware({ url: "/api/users", method: "GET" }, res, vi.fn());
+    expect(JSON.parse(body)).toEqual([{ id: 1, name: "Alice" }]);
+  });
+
+  it(
+    "should load mocks via ssrLoadModule and invalidate on reload",
+    async () => {
+    const fakeMod = { id: `${tmpDir}/mock/api.js` };
+    const invalidateModule = vi.fn();
+    const getModulesByFile = vi.fn(() => new Set([fakeMod]));
+    const ssrLoadModule = vi.fn(async () => ({
+      default: { "GET /health": { status: "initial" } },
+    }));
+    const handlers: Record<string, (p: string) => Promise<void>> = {};
+    const server: any = {
+      watcher: {
+        add: vi.fn(),
+        on: vi.fn((ev: string, fn: (p: string) => Promise<void>) => {
+          handlers[ev] = fn;
+        }),
+      },
+      middlewares: { use: vi.fn() },
+      moduleGraph: { getModulesByFile, invalidateModule },
+      ssrLoadModule,
+    };
+
+    await setupMockApi(server, fakeProject, {
+      dir: "./mock",
+      prefix: "/api",
+      delay: 0,
+    });
+
+    expect(ssrLoadModule).toHaveBeenCalledTimes(1);
+    expect(invalidateModule).toHaveBeenCalledWith(fakeMod);
+
+    ssrLoadModule.mockResolvedValueOnce({
+      default: { "GET /health": { status: "reloaded" } },
+    });
+    await handlers["change"]?.(`${tmpDir}/mock/api.js`);
+
+    const middleware = server.middlewares.use.mock.calls[0][0];
+    let body = "";
+    const res: any = {
+      setHeader: vi.fn(),
+      end: (data: string) => {
+        body = data;
+      },
+    };
+    middleware({ url: "/api/health", method: "GET" }, res, vi.fn());
+    expect(JSON.parse(body)).toEqual({ status: "reloaded" });
   });
 });

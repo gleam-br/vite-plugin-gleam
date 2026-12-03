@@ -30,15 +30,12 @@ export const GLEAM_REGEX_CONFIG: RegExp = /gleam\.toml$/;
 /** Regex of gleam file extension */
 export const GLEAM_REGEX_FILE: RegExp = /\.gleam$/;
 
-/** Gleam constraint to filter gleam files */
-export const CONSTRAINTS: { filter: RegExp } = { filter: GLEAM_REGEX_FILE };
-
 /** Extension files */
 export enum Ext {
   gleam = ".gleam",
   mjs = ".mjs",
   ts = ".ts",
-  dts = ".dts",
+  dts = ".d.ts",
 }
 
 /** Log level plugin */
@@ -73,9 +70,13 @@ export const logger = (level: LogLevel, time = false) => {
   const isInfo = !isDebug;
 
   return (msg: string, error = false): void => {
+    if (isNone) {
+      return;
+    }
+
     const isCmd = msg.startsWith("$ ");
 
-    if ((isNone && !isCmd) || (!isTrace && msg.includes("skip"))) {
+    if (!isTrace && msg.includes("skip")) {
       return;
     }
 
@@ -87,6 +88,7 @@ export const logger = (level: LogLevel, time = false) => {
 
     const prefixTime = time === true ? `${new Date().toISOString()} ` : "";
     const logMethod = error ? console.error : console.log;
-    logMethod(`${prefixTime}[${PLUGIN_NAME}]${prefix}${error ? " ERROR |" : ""} ${msg}`);
+    const errTag = error ? " ERROR |" : "";
+    logMethod(`${prefixTime}[${PLUGIN_NAME}]${prefix}${errTag} ${msg}`);
   };
 };

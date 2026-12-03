@@ -4,8 +4,8 @@
  *
  */
 
-import { readFileSync, existsSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { readFileSync, existsSync, promises } from "node:fs";
+import { dirname, relative, resolve, sep } from "node:path";
 import type { UserConfig } from "vite";
 import MagicString from "magic-string";
 
@@ -23,6 +23,20 @@ import {
   normalizePath,
 } from "./util";
 
+async function findCompiledModule(
+  buildDir: string,
+  fileName: string,
+): Promise<string | null> {
+  if (!existsSync(buildDir)) return null;
+  const entries = await promises.readdir(buildDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const filePath = resolve(buildDir, entry.name, fileName);
+    if (existsSync(filePath)) return normalizePath(filePath);
+  }
+  return null;
+}
+
 /**
  * Resolve the identification file/path gleam to mjs.
  *
@@ -31,36 +45,56 @@ import {
  * @param importer Path to importer of source
  * @returns Resolved identification gleam to mjs file.
  */
-export function resolveId(
+export async function resolveId(
   project: GleamProject,
   source: string,
   importer: string | undefined,
-): string | undefined {
+): Promise<string | undefined> {
   const { log, dir: { cwd } } = project;
 
-  if (!importer) {
-    log(`[resolve] skip: importer is empty`);
-    log(`:> skip source ${source}`);
-    return;
-  } else if (source.startsWith("hex:")) {
+  if (source.startsWith("gleam:")) {
+    const buildDir = resolve(cwd, GLEAM_BUILD);
+    const modulePath = source.slice(6);
+    if (!modulePath) return undefined;
+    if (modulePath === "prelude") {
+      return normalizePath(resolve(buildDir, "prelude.mjs"));
+    }
+    const resolved = await findCompiledModule(buildDir, `${modulePath}.mjs`);
+    if (resolved) {
+      log(`[resolve-gleam] ok! ${source} -> ${resolved}`);
+      return resolved;
+    }
+    log(`[resolve-gleam] not found: ${source}`, true);
+    return undefined;
+  }
+
+  if (source.startsWith("hex:")) {
     // resolve prefix `import * from "hex:<package>/<module>"`
     return resolveHex(project, source);
   }
 
-  // Check if importer is a gleam file or a generated mjs file in build/
+  if (!importer) {
+    log(`[resolve] skip: importer is empty`);
+    log(`:> skip source ${source}`);
+    return undefined;
+  }
+
   const normalizedImporter = normalizePath(importer);
   const normalizedSource = normalizePath(source);
 
-  // relative path
-  const normalized = normalize(project, normalizedImporter, normalizedSource);
+  // Only rewrite relative paths; let Vite resolve bare npm specifiers
+  if (!normalizedSource.startsWith(".")) {
+    return undefined;
+  }
 
+  const normalized = normalize(project, normalizedImporter, normalizedSource);
   if (!normalized) {
-    return;
+    return undefined;
   }
 
   // relative path to gleam build dir, always POSIX normalized
   const baseDir = resolve(cwd, GLEAM_BUILD, dirname(normalized));
-  const id = normalizePath(resolve(baseDir, normalizedSource));
+  const id = normalizePath(resolve(baseDir, replaceId(normalizedSource)));
 
   log(`[resolve] ok!`);
   log(`:>[resolve] normalized: ${normalized}`);
@@ -128,13 +162,15 @@ export function transform(
   }
 
   const { log, dir: { cwd } } = project;
-  const normalized = normalize(project, normalizePath(projectFile));
-
-  if (!normalized) {
-    return;
+  const normalizedId = normalizePath(projectFile);
+  let path = getCompiledMjsPath(project, normalizedId);
+  if (!path) {
+    const normalized = normalize(project, normalizedId);
+    if (!normalized) {
+      return;
+    }
+    path = normalizePath(resolve(cwd, GLEAM_BUILD, normalized));
   }
-
-  const path = normalizePath(resolve(cwd, GLEAM_BUILD, normalized));
   log(`:>[transform] path 'gleam' to 'mjs' ok!`);
   log(`:>[transform] reading...`);
   log(`:> path: ${path}`);
@@ -147,10 +183,21 @@ export function transform(
   const file = readFileSync(path, { encoding: "utf8" });
   log(`:>[transform] reading ok!`);
 
+  if (projectFileCode === file) {
+    return {
+      code: file,
+      map: null,
+    };
+  }
+
   log(`:>[transform] sourcemap...`);
-  const map = new MagicString(projectFileCode)
-    .overwrite(0, Math.max(0, projectFileCode.length - 1), file)
-    .generateMap({ source: projectFile, includeContent: true });
+  const ms = new MagicString(projectFileCode);
+  if (projectFileCode.length > 0) {
+    ms.overwrite(0, projectFileCode.length, file);
+  } else {
+    ms.append(file);
+  }
+  const map = ms.generateMap({ source: projectFile, includeContent: true });
   log(`:>[transform] sourcemap ok!`);
 
   log(`[transform] ok!`);
@@ -171,35 +218,36 @@ export function transform(
  * @returns Config runtime.
  */
 export function exclude(config: UserConfig): UserConfig {
-  config.server ||= {};
-  config.server.watch ||= {};
+  const gleamIgnored = [
+    "**/build/dev/javascript/**",
+    "**/build/packages/**",
+  ];
+  const currentIgnored = config.server?.watch?.ignored;
+  const ignored = !currentIgnored
+    ? gleamIgnored
+    : Array.isArray(currentIgnored)
+      ? [...currentIgnored, ...gleamIgnored]
+      : [currentIgnored as any, ...gleamIgnored];
 
-  // 1. Ignore Gleam build output in Vite dev server watcher
-  const currentIgnored = config.server.watch.ignored;
-  const gleamIgnoredPatterns = ["**/build/dev/javascript/**", "**/build/packages/**"];
+  const partial: UserConfig = {
+    server: {
+      watch: { ignored },
+    },
+  };
 
-  if (!currentIgnored) {
-    config.server.watch.ignored = gleamIgnoredPatterns;
-  } else if (Array.isArray(currentIgnored)) {
-    config.server.watch.ignored = [...currentIgnored, ...gleamIgnoredPatterns];
-  } else {
-    config.server.watch.ignored = [currentIgnored as any, ...gleamIgnoredPatterns];
+  const buildWatch = config.build?.watch;
+  if (buildWatch !== null && buildWatch !== undefined) {
+    const existing =
+      typeof buildWatch === "object" ? buildWatch.exclude : undefined;
+    const origin = [existing ?? []].flat();
+    partial.build = {
+      watch: {
+        exclude: [...origin, ["build", "**"].join(sep)],
+      },
+    };
   }
 
-  // 2. Ignore Gleam build output in Rollup / Vite build watch mode
-  config.build ||= {};
-  if (config.build.watch) {
-    let origin = config.build.watch.exclude;
-    if (!origin) {
-      origin = [];
-    } else if (typeof origin !== "object" || !Array.isArray(origin)) {
-      origin = [origin as any];
-    }
-    origin.push("**/build/dev/javascript/**");
-    config.build.watch.exclude = origin;
-  }
-
-  return config;
+  return partial;
 }
 
 // PRIVATE
@@ -246,6 +294,17 @@ export function normalize(
     throw new Error(`ERROR | ${error}`);
   }
 
+  // Map .gleam importers (including local path deps) via O(1) lookup
+  if (isGleam(importer)) {
+    const compiled = getCompiledMjsPath(project, importer);
+    if (compiled && compiled.startsWith(`${project.dir.out}/`)) {
+      const depRel = compiled.slice(`${project.dir.out}/`.length);
+      log(`[normalize] ok!`);
+      log(`:>[normalize] ${depRel}`);
+      return depRel;
+    }
+  }
+
   // replace importer .gleam with .mjs and normalize to POSIX
   const replaced = normalizePath(replaceId(importer));
   log(`:>[normalize] replaced ${replaced}`);
@@ -257,6 +316,8 @@ export function normalize(
   if (path.startsWith(`${GLEAM_SRC}/`)) {
     path = path.replace(`${GLEAM_SRC}/`, `${cfg.name}/`);
     log(`:>[normalize] 'src' to '${cfg.name}'`);
+  } else if (path.startsWith(`${GLEAM_BUILD}/`)) {
+    path = path.slice(`${GLEAM_BUILD}/`.length);
   }
 
   log(`[normalize] ok!`);
@@ -265,3 +326,4 @@ export function normalize(
   log(`:>[normalize] importer: ${importer}`);
   return path;
 }
+

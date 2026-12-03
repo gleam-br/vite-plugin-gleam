@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { resolve } from "node:path";
 import {
   getPluginOpts,
@@ -7,7 +7,7 @@ import {
   getCompiledMjsPath,
   type GleamProject,
 } from "../src/project";
-import { normalizePath } from "../src/util";
+import { Ext, LogLevel, logger, normalizePath } from "../src/util";
 
 describe("project.ts", () => {
   it("should initialize default options when empty", () => {
@@ -17,6 +17,7 @@ describe("project.ts", () => {
     expect(opts.log.time).toBe(false);
     expect(opts.build.noPrintProgress).toBe(true);
     expect(opts.build.warningsAsErrors).toBe(false);
+    expect(opts.build.timeout).toBe(30000);
   });
 
   it("should respect custom options", () => {
@@ -26,6 +27,7 @@ describe("project.ts", () => {
       log: { level: "info", time: true },
       warningsAsErrors: true,
       noPrintProgress: false,
+      timeout: 60000,
     });
     expect(opts.bin).toBe("/custom/gleam");
     expect(opts.cwd).toBe("/custom/cwd");
@@ -33,6 +35,15 @@ describe("project.ts", () => {
     expect(opts.log.time).toBe(true);
     expect(opts.build.warningsAsErrors).toBe(true);
     expect(opts.build.noPrintProgress).toBe(false);
+    expect(opts.build.timeout).toBe(60000);
+  });
+
+  it("should support nested build.timeout and timeout: 0", () => {
+    expect(getPluginOpts({ build: { timeout: 90000 } }).build.timeout).toBe(
+      90000,
+    );
+    expect(getPluginOpts({ timeout: 0 }).build.timeout).toBe(0);
+    expect(getPluginOpts({ timeout: -10 }).build.timeout).toBe(30000);
   });
 
   it("should identify gleam files with isGleam", () => {
@@ -88,5 +99,24 @@ describe("project.ts", () => {
     };
 
     expect(getCompiledMjsPath(fakeProject, "/app/src/main.gleam")).toBeUndefined();
+  });
+
+  it("should keep LogLevel.none completely silent including $ commands", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const silent = logger(LogLevel.none);
+    silent("$ STARTUP OK");
+    silent("info message");
+    silent("error message", true);
+
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+
+  it("should expose valid .d.ts extension in Ext.dts", () => {
+    expect(Ext.dts).toBe(".d.ts");
   });
 });

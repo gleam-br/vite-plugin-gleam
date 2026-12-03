@@ -1,16 +1,16 @@
 {
   "name": "vite-plugin-gleam",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "license": "Apache-2.0",
   "description": "Gleam plugin to vite runtime.",
   "type": "module",
   "module": "./dist/index.js",
   "main": "./dist/index.cjs",
-  "types": "./dist/index.d.ts",
+  "types": "./dist/src/index.d.ts",
   "scripts": {
-    "dev": "tsup src/index.ts --watch",
-    "build": "tsup",
-    "type-check": "tsc --noEmit",
+    "dev": "tsdown src/index.ts --watch",
+    "build": "tsdown && tsc --emitDeclarationOnly --noEmit false --outDir dist",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "prepublishOnly": "npm run build"
@@ -34,11 +34,11 @@
   "exports": {
     ".": {
       "import": {
-        "types": "./dist/index.d.ts",
+        "types": "./dist/src/index.d.ts",
         "default": "./dist/index.js"
       },
       "require": {
-        "types": "./dist/index.d.cts",
+        "types": "./dist/src/index.d.ts",
         "default": "./dist/index.cjs"
       }
     },
@@ -49,13 +49,9 @@
     "email": "contato@gleam.dev.br"
   },
   "keywords": [
-    "bun",
-    "bunup",
     "vite",
     "gleam",
     "javascript",
-    "bun-plugin",
-    "bunup-plugin",
     "vite-plugin"
   ],
   "repository": {
@@ -71,14 +67,14 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.0",
-    "tsup": "^8.5.1",
+    "tsdown": "^0.23.8",
     "typescript": "^7.0.2",
     "vite": "^8.3.0",
     "vitest": "^5.0.1"
   },
   "peerDependencies": {
     "typescript": ">=4.5.0",
-    "vite": ">=4.0.0 || ^5.0.0 || ^6.0.0"
+    "vite": ">=4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0"
   },
   "peerDependenciesMeta": {
     "typescript": {

@@ -4,12 +4,9 @@
  *
  */
 
-import { promisify } from "node:util";
 import { resolve } from "node:path";
-import {
-  lstat as lstatCallback,
-  readFile as readFileCallback,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
 import { cwd as processCwd } from "node:process";
 import { parse } from "toml";
 import { execa } from "execa";
@@ -27,10 +24,6 @@ import {
   LogLevel,
   normalizePath,
 } from "./util";
-
-// promisify
-const lstat = promisify(lstatCallback);
-const readFile = promisify(readFileCallback);
 
 /**
  * Gleam project info.
@@ -75,18 +68,27 @@ export interface GleamPlugin {
     time?: boolean;
     level?: LogLevel | "none" | "trace" | "debug" | "info";
   } | LogLevel | "none" | "trace" | "debug" | "info";
+  /** @deprecated Use `log.time` instead. */
   time?: boolean;
   warningsAsErrors?: boolean;
   noPrintProgress?: boolean;
+  timeout?: number;
   build?: {
+    /** @deprecated Use `bin` instead. */
     bin?: string;
+    /** @deprecated Use `cwd` instead. */
     config?: string;
+    /** @deprecated Use `noPrintProgress` instead. */
     noPrintProgress?: boolean;
+    /** @deprecated Use `warningsAsErrors` instead. */
     warningsAsErrors?: boolean;
+    /** @deprecated Use `timeout` instead. */
+    timeout?: number;
   };
   mock?: {
     dir?: string;
     prefix?: string;
+    delay?: number;
   };
 }
 
@@ -96,6 +98,7 @@ export interface GleamPlugin {
 export interface GleamBuild {
   noPrintProgress: boolean;
   warningsAsErrors: boolean;
+  timeout?: number;
 }
 
 /**
@@ -107,19 +110,20 @@ export interface GleamBuildOut {
   durationMs?: number;
 }
 
+const DEFAULT_BUILD_TIMEOUT = 30000;
+
 /** Gleam options default */
 const GLEAM_OPT_EMPTY: {
-  cwd: string;
   bin: string;
   log: { time: boolean; level: LogLevel };
-  build: GleamBuild;
+  build: GleamBuild & { timeout: number };
 } = {
   bin: GLEAM_BIN,
   log: { time: false, level: LogLevel.none },
-  cwd: processCwd(),
   build: {
     noPrintProgress: true,
     warningsAsErrors: false,
+    timeout: DEFAULT_BUILD_TIMEOUT,
   },
 };
 
@@ -134,7 +138,7 @@ export function projectNew(options?: GleamPlugin): GleamProject {
   const cwd = normalizePath(opts.cwd);
   const bin = opts.bin;
   const { level, time } = opts.log;
-  const { noPrintProgress, warningsAsErrors } = opts.build;
+  const { noPrintProgress, warningsAsErrors, timeout } = opts.build;
 
   // Gleam expects a project to have `src/` directory at project root.
   const src = normalizePath(resolve(cwd, GLEAM_SRC));
@@ -162,6 +166,7 @@ export function projectNew(options?: GleamPlugin): GleamProject {
     build: {
       noPrintProgress,
       warningsAsErrors,
+      timeout,
     },
   };
 }
@@ -205,25 +210,75 @@ export async function projectConfig(project: GleamProject): Promise<GleamProject
   return projectWithCfg;
 }
 
-/**
- * Get local path dependencies from gleam.toml
- */
-export function getLocalDependenciesPaths(project: GleamProject): string[] {
+interface LocalDepEntry {
+  name: string;
+  rootDir: string;
+  srcDir: string;
+}
+
+function isInsideDir(filePath: string, dirPath: string): boolean {
+  const normFile = normalizePath(filePath);
+  const normDir = normalizePath(dirPath).replace(/\/+$/, "");
+  const isWin = process.platform === "win32";
+  const a = isWin ? normFile.toLowerCase() : normFile;
+  const b = isWin ? normDir.toLowerCase() : normDir;
+  return a === b || a.startsWith(`${b}/`);
+}
+
+function collectLocalDependencies(project: GleamProject): LocalDepEntry[] {
   const { cfg, dir: { cwd } } = project;
   if (!cfg) return [];
 
-  const paths: string[] = [];
-  const deps = { ...cfg.dependencies, ...cfg["dev-dependencies"] };
+  const entries: LocalDepEntry[] = [];
+  const visited = new Set<string>([normalizePath(resolve(cwd))]);
 
-  for (const [name, val] of Object.entries(deps)) {
-    if (val && typeof val === "object" && "path" in val) {
-      const depPath = resolve(cwd, val.path);
-      // add src folder to watch
-      paths.push(resolve(depPath, "src"));
+  const walk = (baseDir: string, currentCfg: GleamConfig) => {
+    const deps = {
+      ...currentCfg.dependencies,
+      ...currentCfg["dev-dependencies"],
+    };
+
+    for (const [depKey, val] of Object.entries(deps)) {
+      if (!val || typeof val !== "object" || !("path" in val)) continue;
+      if (typeof val.path !== "string") continue;
+
+      const depRoot = normalizePath(resolve(baseDir, val.path));
+      if (visited.has(depRoot)) continue;
+      visited.add(depRoot);
+
+      let pkgName = depKey;
+      let nestedCfg: GleamConfig | undefined;
+      const depToml = resolve(depRoot, GLEAM_CONFIG);
+      if (existsSync(depToml)) {
+        try {
+          nestedCfg = parse(readFileSync(depToml, "utf8")) as GleamConfig;
+          if (nestedCfg?.name) pkgName = nestedCfg.name;
+        } catch {
+          // Ignore malformed nested gleam.toml; fallback to parent depKey
+        }
+      }
+
+      entries.push({
+        name: pkgName,
+        rootDir: depRoot,
+        srcDir: normalizePath(resolve(depRoot, GLEAM_SRC)),
+      });
+
+      if (nestedCfg) {
+        walk(depRoot, nestedCfg);
+      }
     }
-  }
+  };
 
-  return paths;
+  walk(cwd, cfg);
+  return entries;
+}
+
+/**
+ * Get local path dependencies from gleam.toml (including transitive path deps).
+ */
+export function getLocalDependenciesPaths(project: GleamProject): string[] {
+  return collectLocalDependencies(project).map((dep) => dep.srcDir);
 }
 
 /**
@@ -238,7 +293,7 @@ export async function projectBuild(project: GleamProject, silent = false): Promi
     bin,
     log,
     dir: { cwd },
-    build: { noPrintProgress, warningsAsErrors },
+    build: { noPrintProgress, warningsAsErrors, timeout },
   } = project;
 
   const args = ["build", "--target", "javascript"];
@@ -252,10 +307,21 @@ export async function projectBuild(project: GleamProject, silent = false): Promi
   }
 
   const cmd = `${bin} ${args.join(" ")}`;
+  const buildTimeout =
+    typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 0
+      ? timeout
+      : DEFAULT_BUILD_TIMEOUT;
+  const execOpts: { cwd: string; encoding: "utf8"; timeout?: number } = {
+    cwd,
+    encoding: "utf8",
+  };
+  if (buildTimeout > 0) {
+    execOpts.timeout = buildTimeout;
+  }
 
   try {
     log(`$ ${cmd}`);
-    const res = await execa(bin, args, { cwd, encoding: "utf8", timeout: 30000 });
+    const res = await execa(bin, args, execOpts);
     const out = `${res.stdout || ""}${res.stderr || ""}`;
 
     if (out) {
@@ -294,27 +360,24 @@ export function getCompiledMjsPath(project: GleamProject, gleamFile: string): st
   let pkgName = cfg.name;
   let rel: string;
 
-  if (normalized.startsWith(normalizedSrc)) {
+  if (isInsideDir(normalized, normalizedSrc)) {
     rel = normalized.slice(normalizedSrc.length).replace(/^\/+/, "");
   } else {
-    const deps = { ...cfg.dependencies, ...cfg["dev-dependencies"] };
+    const localDeps = collectLocalDependencies(project);
     let foundDep = false;
-    
-    for (const [name, val] of Object.entries(deps)) {
-      if (val && typeof val === "object" && "path" in val) {
-        const depSrc = normalizePath(resolve(cwd, val.path, "src"));
-        if (normalized.startsWith(depSrc)) {
-          pkgName = name;
-          rel = normalized.slice(depSrc.length).replace(/^\/+/, "");
-          foundDep = true;
-          break;
-        }
+
+    for (const dep of localDeps) {
+      if (isInsideDir(normalized, dep.srcDir)) {
+        pkgName = dep.name;
+        rel = normalized.slice(dep.srcDir.length).replace(/^\/+/, "");
+        foundDep = true;
+        break;
       }
     }
 
     if (!foundDep) {
       const normalizedCwd = normalizePath(cwd);
-      const fromCwd = normalized.startsWith(normalizedCwd)
+      const fromCwd = isInsideDir(normalized, normalizedCwd)
         ? normalized.slice(normalizedCwd.length).replace(/^\/+/, "")
         : normalized;
 
@@ -359,11 +422,15 @@ export function getPluginOpts(options: any | undefined): {
   cwd: string;
   bin: string;
   log: { level: string; time: boolean };
-  build: { noPrintProgress: boolean; warningsAsErrors: boolean };
+  build: {
+    noPrintProgress: boolean;
+    warningsAsErrors: boolean;
+    timeout: number;
+  };
 } {
   if (!options || typeof options !== "object") {
     return {
-      cwd: GLEAM_OPT_EMPTY.cwd,
+      cwd: processCwd(),
       bin: GLEAM_OPT_EMPTY.bin,
       log: { ...GLEAM_OPT_EMPTY.log },
       build: { ...GLEAM_OPT_EMPTY.build },
@@ -397,6 +464,15 @@ export function getPluginOpts(options: any | undefined): {
     options.noPrintProgress === false || options.build?.noPrintProgress === false
   );
 
+  const rawTimeout =
+    options.timeout !== undefined ? options.timeout : options.build?.timeout;
+  const timeout =
+    typeof rawTimeout === "number" &&
+    Number.isFinite(rawTimeout) &&
+    rawTimeout >= 0
+      ? rawTimeout
+      : DEFAULT_BUILD_TIMEOUT;
+
   return {
     cwd,
     bin,
@@ -407,6 +483,7 @@ export function getPluginOpts(options: any | undefined): {
     build: {
       noPrintProgress,
       warningsAsErrors,
+      timeout,
     },
   };
 }

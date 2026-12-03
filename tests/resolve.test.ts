@@ -52,8 +52,8 @@ describe("resolveId and paths", () => {
     expect(normalized).toBe("awesome_app/sub/module.mjs");
   });
 
-  it("should resolve relative imports from gleam modules", () => {
-    const id = resolveId(
+  it("should resolve relative imports from gleam modules", async () => {
+    const id = await resolveId(
       fakeProject,
       "./components/button.mjs",
       `${baseDir}/src/pages/home.gleam`,
@@ -63,8 +63,31 @@ describe("resolveId and paths", () => {
     );
   });
 
-  it("should return undefined if importer is empty", () => {
-    const id = resolveId(fakeProject, "./foo.gleam", undefined);
+  it("should return undefined if importer is empty", async () => {
+    const id = await resolveId(fakeProject, "./foo.gleam", undefined);
+    expect(id).toBeUndefined();
+  });
+
+  it("should resolve gleam:prelude via resolveId", async () => {
+    const id = await resolveId(fakeProject, "gleam:prelude", undefined);
+    expect(id).toBe(`${baseDir}/build/dev/javascript/prelude.mjs`);
+  });
+
+  it("should resolve hex: imports via resolveId", async () => {
+    const id = await resolveId(
+      fakeProject,
+      "hex:lustre/lustre.mjs",
+      `${baseDir}/src/main.gleam`,
+    );
+    expect(id).toBe(`${baseDir}/build/dev/javascript/lustre/lustre.mjs`);
+  });
+
+  it("should not hijack bare npm specifiers in resolveId", async () => {
+    const id = await resolveId(
+      fakeProject,
+      "react",
+      `${baseDir}/src/main.gleam`,
+    );
     expect(id).toBeUndefined();
   });
 });

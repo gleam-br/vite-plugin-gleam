@@ -17,8 +17,8 @@
 		"declaration": true,
 		"isolatedDeclarations": true,
 
-		"noUnusedLocals": false,
-		"noUnusedParameters": false,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
 		"noPropertyAccessFromIndexSignature": false
 	},
 
@@ -26,7 +26,6 @@
 	"exclude": [
 		"node_modules",
 		"dist",
-		"bunup.config.ts",
 		".cache/",
 		".vscode/",
 		"./gitignore.d/"

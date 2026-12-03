@@ -61,9 +61,9 @@ describe("HMR and Error Handling", () => {
     const fakeMjsModule = { id: mjsFile, file: mjsFile };
 
     const invalidateModule = vi.fn();
-    const getModuleById = vi.fn((id: string) => {
-      if (id === mjsFile) return fakeMjsModule;
-      return null;
+    const getModulesByFile = vi.fn((file: string) => {
+      if (file === mjsFile) return new Set([fakeMjsModule]);
+      return undefined;
     });
 
     const ctx: any = {
@@ -72,7 +72,7 @@ describe("HMR and Error Handling", () => {
       server: {
         moduleGraph: {
           invalidateModule,
-          getModuleById,
+          getModulesByFile,
         },
         ws: { send: vi.fn() },
       },
@@ -132,5 +132,101 @@ describe("HMR and Error Handling", () => {
         }),
       }),
     );
+  });
+
+  it("should watch direct & transitive local path deps", async () => {
+    const uiDir = `${tmpDir}/libs/my_ui`;
+    const coreDir = `${tmpDir}/libs/my_core`;
+    mkdirSync(`${uiDir}/src`, { recursive: true });
+    mkdirSync(`${coreDir}/src`, { recursive: true });
+
+    writeFileSync(
+      `${tmpDir}/gleam.toml`,
+      [
+        `name = "hmr_test"`,
+        `version = "1.0.0"`,
+        `target = "javascript"`,
+        `[dependencies]`,
+        `my_ui = { path = "./libs/my_ui" }`,
+      ].join("\n"),
+    );
+    writeFileSync(
+      `${uiDir}/gleam.toml`,
+      [
+        `name = "my_ui"`,
+        `version = "1.0.0"`,
+        `target = "javascript"`,
+        `[dependencies]`,
+        `my_core = { path = "../my_core" }`,
+      ].join("\n"),
+    );
+    writeFileSync(
+      `${coreDir}/gleam.toml`,
+      `name = "my_core"\nversion = "1.0.0"\ntarget = "javascript"\n`,
+    );
+
+    const watcherAdd = vi.fn();
+    const p = plugin({ cwd: tmpDir });
+    await (p as any).configureServer({
+      watcher: { add: watcherAdd, on: vi.fn() },
+      middlewares: { use: vi.fn() },
+    });
+
+    expect(watcherAdd).toHaveBeenCalledWith(`${uiDir}/src`);
+    expect(watcherAdd).toHaveBeenCalledWith(`${coreDir}/src`);
+    expect(watcherAdd).toHaveBeenCalledWith(`${tmpDir}/gleam.toml`);
+  });
+
+  it("should invalidate compiled .mjs on local path dep HMR", async () => {
+    vi.spyOn(projectModule, "projectBuild").mockResolvedValue({
+      stdout: "",
+      stderr: "",
+      durationMs: 12,
+    });
+
+    const uiDir = `${tmpDir}/libs/my_ui`;
+    mkdirSync(`${uiDir}/src`, { recursive: true });
+    writeFileSync(
+      `${tmpDir}/gleam.toml`,
+      [
+        `name = "hmr_test"`,
+        `version = "1.0.0"`,
+        `target = "javascript"`,
+        `[dependencies]`,
+        `my_ui = { path = "./libs/my_ui" }`,
+      ].join("\n"),
+    );
+    writeFileSync(
+      `${uiDir}/gleam.toml`,
+      `name = "my_ui"\nversion = "1.0.0"\ntarget = "javascript"\n`,
+    );
+
+    const p = plugin({ cwd: tmpDir });
+    await (p as any).configureServer({
+      watcher: { add: vi.fn(), on: vi.fn() },
+      middlewares: { use: vi.fn() },
+    });
+
+    const depGleam = `${uiDir}/src/button.gleam`;
+    const depMjs = `${tmpDir}/build/dev/javascript/my_ui/button.mjs`;
+    const fakeDepMod = { id: depMjs, file: depMjs };
+    const invalidateModule = vi.fn();
+
+    const affected = await (p as any).handleHotUpdate({
+      file: depGleam,
+      modules: [],
+      server: {
+        moduleGraph: {
+          invalidateModule,
+          getModulesByFile: vi.fn((f: string) =>
+            f === depMjs ? new Set([fakeDepMod]) : undefined,
+          ),
+        },
+        ws: { send: vi.fn() },
+      },
+    });
+
+    expect(affected).toContain(fakeDepMod);
+    expect(invalidateModule).toHaveBeenCalledWith(fakeDepMod);
   });
 });
